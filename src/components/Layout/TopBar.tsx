@@ -8,7 +8,8 @@ interface Props {
 
 export default function TopBar({ onNewLead }: Props) {
   const { currentPage, searchQuery, setSearchQuery, setSelectedId, setCurrentPage, users, currentUserId, leads, simpleMode } = useStore();
-  const isAdmin = users.find(u => u.id === currentUserId)?.role === 'admin' && !simpleMode;
+  const canManagePay = users.find(u => u.id === currentUserId)?.role === 'admin';
+  const isAdmin = canManagePay && !simpleMode;
   const [showNotifs, setShowNotifs] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -55,20 +56,21 @@ export default function TopBar({ onNewLead }: Props) {
 
   return (
     <header className="bg-white border-b border-gray-200 shrink-0 pt-safe">
-      <div className="h-14 flex items-center px-3 md:px-4 gap-2 md:gap-4">
+      <div className={`h-14 flex items-center px-3 md:px-4 gap-2 md:gap-4 ${currentPage === 'timesheet' ? 'mr-14' : ''}`}>
+        {currentPage === 'timesheet' && <img className="w-10 h-10 sm:hidden" src="/logo.svg" alt="ProLine Roofing & Solar"/>}
         {/* Title */}
         <h1 className="hidden sm:block text-lg font-bold text-gray-800 w-28 lg:w-32 shrink-0">
           {titles[currentPage] ?? 'Pipeline'}
         </h1>
 
         {/* Search */}
-        <div className="flex-1 relative max-w-sm">
+        {(currentPage !== 'timesheet' || canManagePay) && <div className="flex-1 relative max-w-sm min-w-0">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
           <input
             type="text"
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
-            placeholder="Search…"
+            placeholder={currentPage === 'timesheet' ? 'Find worker…' : 'Search…'}
             className="w-full pl-9 pr-8 py-1.5 rounded-lg border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400 bg-gray-50"
           />
           {searchQuery && (
@@ -76,7 +78,7 @@ export default function TopBar({ onNewLead }: Props) {
               <X size={13} />
             </button>
           )}
-        </div>
+        </div>}
 
         <div className="ml-auto flex items-center gap-2">
           {/* Notifications bell */}

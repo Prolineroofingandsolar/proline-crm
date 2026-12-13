@@ -147,6 +147,7 @@ export function dbToTimesheetEntry(r: Record<string, unknown>): TimesheetEntry {
     leadId: r.lead_id as string,
     date: r.date as string,
     type: r.type as TimesheetEntry['type'],
+    notes: (r.notes as string) ?? undefined,
     amount: r.amount as number,
     createdAt: r.created_at as string,
   };
@@ -157,6 +158,7 @@ export function timesheetEntryToDb(e: TimesheetEntry): Record<string, unknown> {
     id: e.id,
     user_id: e.userId,
     lead_id: e.leadId,
+    notes: e.notes ?? null,
     date: e.date,
     type: e.type,
     amount: e.amount,
@@ -224,6 +226,7 @@ export function dbToWorkerPayment(r: Record<string, unknown>): WorkerPayment {
     date: r.date as string,
     notes: (r.notes as string) ?? undefined,
     createdAt: r.created_at as string,
+    period: r.period_start && r.period_end ? { start: String(r.period_start), end: String(r.period_end) } : undefined,
     monzoTransactionId: (r.monzo_transaction_id as string) ?? undefined,
   };
 }
@@ -236,6 +239,8 @@ export function workerPaymentToDb(p: WorkerPayment): Record<string, unknown> {
     date: p.date,
     notes: p.notes ?? null,
     created_at: p.createdAt,
+    period_start: p.period?.start ?? null,
+    period_end: p.period?.end ?? null,
     monzo_transaction_id: p.monzoTransactionId ?? null,
   };
 }

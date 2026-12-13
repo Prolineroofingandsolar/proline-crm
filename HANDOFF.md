@@ -2,6 +2,13 @@
 
 Newest first. Add an entry when you finish a piece of work so the next person or agent (Codex, Claude) knows what changed.
 
+## 13 December 2026 — web timesheets
+
+- Web only. Weekly and Monthly use UK calendar dates. Outstanding is admin-only and covers all weeks. Staff see their own time only. The optional job selector still merges the restricted job options RPC with visible jobs.
+- Applied the single additive migration `20261213131238_web_timesheet_notes_and_payment_periods.sql` through the connected Supabase project. Older clients can omit all three nullable fields. No payroll rows were rewritten and policies are unchanged. Do not push the full migration history.
+- Gross comes from saved entries. CIS rounds cumulatively within a statement month. A weekly paid status settles any remainder. Older payments with no period match a paid date first, then the oldest open earnings. Explicit periods, archived profiles and legacy ID links are supported. Entries without a matching profile appear separately for admins. Review those before attributing wages.
+- Verified production build, 123 Node tests, lint, isolated browser fixtures at 320–1440 px and a rolled-back database test of worker/admin reads and writes. The separate live acceptance script requires a signed-in Supabase CLI, unavailable in this workspace. No native releases attempted.
+
 ## 11 November 2026 — staff accounts, deployed and released (Claude)
 
 **Start here.** `main` is at `7a4db41`. The long-running divergence between

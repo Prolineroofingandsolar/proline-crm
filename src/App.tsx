@@ -64,7 +64,7 @@ export default function App() {
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(event => {
       if (event === 'PASSWORD_RECOVERY') setRecoveringPassword(true);
-      if (event === 'SIGNED_OUT') useStore.setState({ currentUserId: null, users: [], leads: [], contacts: [], generalTasks: [], timesheetEntries: [], paymentRuns: [], workerPayments: [] });
+      if (event === 'SIGNED_OUT') useStore.setState({ currentUserId: null, users: [], leads: [], contacts: [], generalTasks: [], timesheetEntries: [], archivedStaff: [], paymentRuns: [], workerPayments: [] });
     });
     return () => subscription.unsubscribe();
   }, []);
@@ -147,7 +147,7 @@ export default function App() {
     banking: <BankingPage />,
     office: <VirtualOfficePage />,
     settings: <SettingsPage />,
-    timesheet: <TimesheetPage />,
+    timesheet: <TimesheetPage key={currentUserId} />,
     tools: <ToolsPage />,
   };
 

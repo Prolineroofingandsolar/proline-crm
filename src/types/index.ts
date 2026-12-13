@@ -66,6 +66,7 @@ export interface Material {
 }
 
 export interface AppUser {
+  legacyId?: string;
   id: string;
   name: string;
   username: string;
@@ -86,7 +87,8 @@ export interface TimesheetEntry {
   userId: string;
   leadId: string;
   date: string; // YYYY-MM-DD
-  type: 'full' | 'half';
+  type: 'full' | 'half' | 'off';
+  notes?: string;
   amount: number;
   createdAt: string;
 }
@@ -95,13 +97,14 @@ export interface PaymentRun {
   id: string;
   userId: string;
   weekStart: string; // YYYY-MM-DD Monday
-  status: 'due' | 'scheduled' | 'paid';
+  status: 'due' | 'submitted' | 'scheduled' | 'paid';
   paidDate?: string;
   notes?: string;
   createdAt: string;
 }
 
 export interface WorkerPayment {
+  period?: { start: string; end: string };
   id: string;
   userId: string;
   amount: number;

@@ -527,7 +527,7 @@ function ApiKeySetup({ onSave }: { onSave: (key: string) => void }) {
 // ── Main component ────────────────────────────────────────────────────────────
 
 export default function AIAssistant() {
-  const { apiKey, setApiKey } = useStore();
+  const { apiKey, setApiKey, currentPage } = useStore();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -610,7 +610,10 @@ export default function AIAssistant() {
       {/* Floating button — above bottom nav on mobile */}
       <button
         onClick={() => setOpen(o => !o)}
-        className={`fixed bottom-20 right-4 sm:bottom-6 sm:right-6 z-50 w-14 h-14 rounded-full shadow-xl flex items-center justify-center transition-all ${
+        aria-label="Toggle assistant"
+        className={`fixed ${currentPage === 'timesheet'
+          ? 'right-3 top-[calc(10px+env(safe-area-inset-top))] w-9 h-9 z-40'
+          : 'bottom-20 right-4 sm:bottom-6 sm:right-6 z-50 w-14 h-14'} rounded-full shadow-xl flex items-center justify-center transition-all ${
           open ? 'bg-gray-700 rotate-12' : 'bg-orange-600 hover:bg-orange-700 hover:scale-105'
         }`}
       >

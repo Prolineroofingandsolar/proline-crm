@@ -1,3 +1,4 @@
+import { belongsTo } from '../lib/timesheet';
 import { useState } from 'react';
 import { Printer, ChevronDown, ChevronUp, FileText } from 'lucide-react';
 import { useStore } from '../store/useStore';
@@ -158,7 +159,7 @@ function openPrint(html: string) {
 }
 
 export default function CISPage() {
-  const { timesheetEntries, users, leads } = useStore();
+  const { timesheetEntries, users, leads, payrollError } = useStore();
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth());
@@ -168,14 +169,13 @@ export default function CISPage() {
 
   const monthEntries = timesheetEntries.filter(e => {
     const [y, m] = e.date.split('-').map(Number);
-    return y === year && m - 1 === month;
+    return e.type !== 'off' && y === year && m - 1 === month;
   });
 
-  const workerIds = [...new Set(monthEntries.map(e => e.userId))];
-  const rows = workerIds.map(uid => {
-    const user = users.find(u => u.id === uid);
-    if (!user) return null;
-    const entries = monthEntries.filter(e => e.userId === uid).sort((a, b) => a.date.localeCompare(b.date));
+  if (payrollError) return <p className="p-5" role="alert">Payroll could not be loaded. Refresh before preparing statements.</p>;
+  const rows = users.map(user => {
+    const entries = monthEntries.filter(e => belongsTo(user, e)).sort((a, b) => a.date.localeCompare(b.date));
+    if (!entries.length) return null;
     const gross = entries.reduce((s, e) => s + e.amount, 0);
     const cisRate = user.cisRate ?? 20;
     const deduction = Math.round(gross * cisRate) / 100;

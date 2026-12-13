@@ -1,3 +1,4 @@
+import { belongsTo, dayAmount, ledger, locked, summary, today, weekOf, type Person, type Period } from '../lib/timesheet';
 import { mergeLead, LeadConflict } from '../lib/leadMerge';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
@@ -54,10 +55,25 @@ const STAGE_TASKS: Partial<Record<Stage, string[]>> = {
   ],
 };
 
+// Payroll must include earlier pages even when the organisation exceeds the API row limit.
+async function payrollRows(table: 'payment_runs' | 'timesheet_entries' | 'worker_payments') {
+  const rows: Record<string, unknown>[] = [];
+  const order = table === 'payment_runs' ? 'week_start' : 'date';
+  for (;;) {
+    const { data, error, count } = await supabase.from(table).select('*', { count: 'exact' })
+      .order(order, { ascending: false }).order('id').range(rows.length, rows.length + 499);
+    if (error || !data) return { data: [], error: true };
+    rows.push(...data);
+    if (count !== null ? rows.length >= count : data.length < 500) return { data: rows, error: false };
+    if (!data.length) return { data: [], error: true };
+  }
+}
+
 function profileToUser(row: Record<string, unknown>): AppUser {
   return {
     id: row.id as string,
     name: row.name as string,
+    legacyId: (row.legacy_user_id as string) || undefined,
     username: (row.email ?? row.username ?? '') as string,
     passwordHash: '',
     role: row.role as AppUser['role'],
@@ -88,6 +104,8 @@ interface Store {
   contacts: Contact[];
   generalTasks: GeneralTask[];
   timesheetEntries: TimesheetEntry[];
+  archivedStaff: Person[];
+  payrollError: boolean;
   apiKey: string;
   selectedId: string | null;
   currentPage: string;
@@ -119,16 +137,12 @@ interface Store {
   disablePushNotifications: () => void;
   setPushPreference: (key: keyof Store['pushPreferences'], value: boolean) => void;
 
-  addTimesheetEntry: (data: Omit<TimesheetEntry, 'id' | 'createdAt'>) => void;
-  upsertTimesheetEntry: (data: Omit<TimesheetEntry, 'id' | 'createdAt'>) => void;
-  deleteTimesheetEntry: (id: string) => void;
-
+  saveDay: (personId: string, date: string, original: TimesheetEntry | undefined, draft: Pick<TimesheetEntry, 'leadId' | 'type' | 'notes'> | null) => Promise<boolean>;
   paymentRuns: PaymentRun[];
-  updatePaymentStatus: (userId: string, weekStart: string, status: PaymentRun['status']) => void;
-
+  updatePaymentStatus: (userId: string, weekStart: string, status: PaymentRun['status']) => Promise<boolean>;
   workerPayments: WorkerPayment[];
-  addWorkerPayment: (userId: string, amount: number, date: string, notes?: string) => void;
-  deleteWorkerPayment: (id: string) => void;
+  addWorkerPayment: (userId: string, amount: number, date: string, period: Period, notes: string, id: string) => Promise<boolean>;
+  deleteWorkerPayment: (id: string) => Promise<boolean>;
   linkMonzoTransaction: (paymentId: string, monzoTransactionId: string | null) => void;
 
   setCurrentPage: (page: string) => void;
@@ -256,7 +270,7 @@ export const useStore = create<Store>()(
       leads: [],
       contacts: [],
       generalTasks: [],
-      timesheetEntries: [],
+      timesheetEntries: [], archivedStaff: [], payrollError: false,
       paymentRuns: [],
       workerPayments: [],
       apiKey: '',
@@ -282,18 +296,17 @@ export const useStore = create<Store>()(
         const { data: sessionData } = await supabase.auth.getSession();
         const authUserId = sessionData.session?.user.id ?? null;
         if (!authUserId) {
-          set({ unsavedLeadIds: [], currentUserId: null, users: [], leads: [], contacts: [], generalTasks: [], timesheetEntries: [], paymentRuns: [], workerPayments: [], isLoaded: true });
+          set({ unsavedLeadIds: [], currentUserId: null, users: [], leads: [], contacts: [], generalTasks: [], timesheetEntries: [], archivedStaff: [], paymentRuns: [], workerPayments: [], isLoaded: true });
           return;
         }
         const usersRequest = supabase.from('profiles').select('*').eq('active', true);
-        const [leadsRes, usersRes, contactsRes, tasksRes, timesheetRes, paymentRunsRes, workerPaymentsRes] = await Promise.all([
+        const [leadsRes, usersRes, contactsRes, tasksRes, timesheetRes, paymentRunsRes, workerPaymentsRes, archiveRes] = await Promise.all([
           supabase.from('leads').select('*').order('updated_at', { ascending: false }),
           usersRequest,
           supabase.from('contacts').select('*').order('created_at', { ascending: false }),
           supabase.from('general_tasks').select('*').order('created_at', { ascending: false }),
-          supabase.from('timesheet_entries').select('*').order('date', { ascending: false }),
-          supabase.from('payment_runs').select('*'),
-          supabase.from('worker_payments').select('*').order('date', { ascending: false }),
+          payrollRows('timesheet_entries'), payrollRows('payment_runs'), payrollRows('worker_payments'),
+          supabase.from('profiles').select('id,legacy_user_id,name,day_rate,cis_rate').eq('active', false),
         ]);
 
         if (leadsRes.error || usersRes.error) {
@@ -315,6 +328,10 @@ export const useStore = create<Store>()(
           get().showToast('Tasks failed to load — check your connection', 'error');
         }
         const generalTasks = (tasksRes.data ?? []).map(r => dbToGeneralTask(r as Record<string, unknown>));
+        const payrollError = Boolean(timesheetRes.error || paymentRunsRes.error || workerPaymentsRes.error || archiveRes.error);
+        const archivedStaff = (archiveRes.data ?? []).map(row => ({
+          id: row.id, legacyId: row.legacy_user_id, name: row.name, dayRate: row.day_rate, cisRate: row.cis_rate, archived: true,
+        }));
         const timesheetEntries = (timesheetRes.data ?? []).map(r => dbToTimesheetEntry(r as Record<string, unknown>));
         const paymentRuns = (paymentRunsRes.data ?? []).map(r => dbToPaymentRun(r as Record<string, unknown>));
         const workerPayments = (workerPaymentsRes.data ?? []).map(r => dbToWorkerPayment(r as Record<string, unknown>));
@@ -328,7 +345,7 @@ export const useStore = create<Store>()(
 
         const allContacts = contacts;
 
-        set({ leads, users, contacts: allContacts, generalTasks, timesheetEntries, paymentRuns, workerPayments, currentUserId: authUserId ?? get().currentUserId, isLoaded: true });
+        set({ leads, users, contacts: allContacts, generalTasks, timesheetEntries, paymentRuns, workerPayments, archivedStaff, payrollError, currentUserId: authUserId ?? get().currentUserId, isLoaded: true });
 
         await supabase.removeAllChannels();
         // Real-time: keep leads in sync across devices/tabs without refresh
@@ -387,7 +404,7 @@ export const useStore = create<Store>()(
       logout: () => {
         void supabase.auth.signOut({ scope: 'local' });
         void supabase.removeAllChannels();
-        set({ unsavedLeadIds: [], currentUserId: null, users: [], leads: [], contacts: [], generalTasks: [], timesheetEntries: [], paymentRuns: [], workerPayments: [] });
+        set({ unsavedLeadIds: [], currentUserId: null, users: [], leads: [], contacts: [], generalTasks: [], timesheetEntries: [], archivedStaff: [], paymentRuns: [], workerPayments: [] });
       },
 
       addUser: async (name, email, password, role) => {
@@ -449,76 +466,86 @@ export const useStore = create<Store>()(
         return true;
       },
 
-      upsertTimesheetEntry: (data) => {
-        const now = new Date().toISOString().split('T')[0];
-        const existing = get().timesheetEntries.find(e => e.userId === data.userId && e.date === data.date);
-        if (existing) {
-          const updated: TimesheetEntry = { ...existing, ...data };
-          set(s => ({ timesheetEntries: s.timesheetEntries.map(e => e.id === existing.id ? updated : e) }));
-          supabase.from('timesheet_entries').update(timesheetEntryToDb(updated)).eq('id', existing.id)
-            .then(({ error }) => {
-              if (error) {
-                console.error('timesheet update error:', error);
-                get().showToast('Save failed — check your connection', 'error');
-              }
-            });
-        } else {
-          const entry: TimesheetEntry = { ...data, id: generateId(), createdAt: now };
-          set(s => ({ timesheetEntries: [entry, ...s.timesheetEntries] }));
-          supabase.from('timesheet_entries').insert(timesheetEntryToDb(entry))
-            .then(({ error }) => {
-              if (error) {
-                console.error('timesheet insert error:', error);
-                get().showToast('Save failed — check your connection', 'error');
-              }
-            });
+      saveDay: async (personId, date, original, draft) => {
+        const { currentUserId, users, timesheetEntries, paymentRuns, payrollError } = get();
+        const admin = users.some(u => u.id === currentUserId && u.role === 'admin');
+        const person = users.find(u => u.id === personId);
+        if (payrollError || !person || (!admin && currentUserId !== personId) || date > today()) return false;
+        const run = paymentRuns.find(r => belongsTo(person, r) && r.weekStart === weekOf(date));
+        const matches = timesheetEntries.filter(e => belongsTo(person, e) && e.date === date);
+        if (locked(run, admin) || matches.length > 1 || matches[0]?.id !== original?.id || (!draft && !original)) return false;
+        const table = supabase.from('timesheet_entries');
+        const entry = draft && {
+          id: original?.id ?? crypto.randomUUID(), createdAt: original?.createdAt ?? today(),
+          userId: original?.userId ?? personId, date, type: draft.type, notes: draft.notes,
+          leadId: draft.type === 'off' ? '' : draft.leadId, amount: dayAmount(person, draft.type, original),
+        };
+        if (entry && entry.type !== 'off' && !(entry.amount > 0)) return false;
+        // Compare the original fields on update/delete to avoid overwriting another editor.
+        if (original) {
+          let request = (entry ? table.update(timesheetEntryToDb(entry)) : table.delete())
+            .match({ id: original.id, user_id: original.userId, date, type: original.type, amount: original.amount, lead_id: original.leadId });
+          request = original.notes == null ? request.is('notes', null) : request.eq('notes', original.notes);
+          const { error } = await request.select('id').single();
+          if (error) return false;
+        } else if (entry) {
+          const ids = person.legacyId ? [person.id, person.legacyId] : [person.id];
+          const prior = await table.select('id').eq('date', date).in('user_id', ids);
+          if (prior.error || prior.data.length || currentUserId !== get().currentUserId) return false;
+          const { error } = await table.insert(timesheetEntryToDb(entry)).select('id').single();
+          if (error) return false;
         }
+        if (currentUserId !== get().currentUserId) return false;
+        set(s => ({ timesheetEntries: [...(entry ? [entry] : []), ...s.timesheetEntries.filter(e => e.id !== original?.id)] }));
+        return true;
       },
 
-      addTimesheetEntry: (data) => {
-        const now = new Date().toISOString().split('T')[0];
-        const entry: TimesheetEntry = { ...data, id: generateId(), createdAt: now };
-        set(s => ({ timesheetEntries: [entry, ...s.timesheetEntries] }));
-        supabase.from('timesheet_entries').insert(timesheetEntryToDb(entry))
-          .then(({ error }) => { if (error) console.error('timesheet insert error:', error); });
+      updatePaymentStatus: async (userId, weekStart, status) => {
+        const { currentUserId, users, paymentRuns, payrollError } = get();
+        const person = users.find(u => u.id === userId);
+        if (payrollError || !person || !users.some(u => u.id === currentUserId && u.role === 'admin')) return false;
+        const old = paymentRuns.find(r => belongsTo(person, r) && r.weekStart === weekStart);
+        const run: PaymentRun = {
+          ...(old ?? { id: crypto.randomUUID(), userId, weekStart, createdAt: today() }),
+          status, paidDate: status === 'paid' ? today() : undefined,
+        };
+        const table = supabase.from('payment_runs');
+        const request = old
+          ? table.update({ status, paid_date: run.paidDate ?? null }).match({ id: old.id, status: old.status })
+          : table.insert(paymentRunToDb(run));
+        const { error } = await request.select('id').single();
+        if (error || get().currentUserId !== currentUserId) return false;
+        set(s => ({ paymentRuns: [...s.paymentRuns.filter(r => r.id !== run.id), run] }));
+        return true;
       },
 
-      deleteTimesheetEntry: (id) => {
-        set(s => ({ timesheetEntries: s.timesheetEntries.filter(e => e.id !== id) }));
-        supabase.from('timesheet_entries').delete().eq('id', id);
-      },
-
-      updatePaymentStatus: (userId, weekStart, status) => {
-        const now = new Date().toISOString().split('T')[0];
-        const existing = get().paymentRuns.find(r => r.userId === userId && r.weekStart === weekStart);
-        const run: PaymentRun = existing
-          ? { ...existing, status, paidDate: status === 'paid' ? now : existing.paidDate }
-          : { id: generateId(), userId, weekStart, status, paidDate: status === 'paid' ? now : undefined, createdAt: now };
-        set(s => ({
-          paymentRuns: existing
-            ? s.paymentRuns.map(r => r.userId === userId && r.weekStart === weekStart ? run : r)
-            : [...s.paymentRuns, run],
-        }));
-        supabase.from('payment_runs').upsert(paymentRunToDb(run), { onConflict: 'user_id,week_start' });
-      },
-
-      addWorkerPayment: (userId, amount, date, notes) => {
-        const now = new Date().toISOString().split('T')[0];
-        const payment: WorkerPayment = { id: generateId(), userId, amount, date, notes, createdAt: now };
+      addWorkerPayment: async (userId, amount, date, period, notes, id) => {
+        const { currentUserId, users, archivedStaff, timesheetEntries, paymentRuns, workerPayments, payrollError } = get();
+        const person = [...users, ...archivedStaff].find(u => u.id === userId);
+        if (payrollError || !person || !users.some(u => u.id === currentUserId && u.role === 'admin')) return false;
+        const book = ledger(person, timesheetEntries, paymentRuns, workerPayments);
+        if (!date || date > today() || !Number.isSafeInteger(amount) || amount <= 0 || amount > summary(book, period).due) return false;
+        // A second office session may have already paid this person since the page opened.
+        const [entries, runs, payments] = await Promise.all([
+          payrollRows('timesheet_entries'), payrollRows('payment_runs'), payrollRows('worker_payments'),
+        ]);
+        if (entries.error || runs.error || payments.error || get().currentUserId !== currentUserId) return false;
+        const latest = ledger(person, entries.data.map(dbToTimesheetEntry), runs.data.map(dbToPaymentRun), payments.data.map(dbToWorkerPayment));
+        if (summary(latest, period).due !== summary(book, period).due || latest.credit !== book.credit) return false;
+        const payment: WorkerPayment = { id, userId, amount: amount / 100, date, period, notes, createdAt: new Date().toISOString() };
+        const { error } = await supabase.from('worker_payments').insert(workerPaymentToDb(payment)).select('id').single();
+        if (error || get().currentUserId !== currentUserId) return false;
         set(s => ({ workerPayments: [payment, ...s.workerPayments] }));
-        supabase.from('worker_payments').insert(workerPaymentToDb(payment)).then(({ error }) => {
-          if (error) {
-            console.error('addWorkerPayment error:', error);
-            get().showToast('Payment save failed — check your connection', 'error');
-          }
-        });
+        return true;
       },
 
-      deleteWorkerPayment: (id) => {
+      deleteWorkerPayment: async (id) => {
+        const { users, currentUserId, payrollError } = get();
+        if (payrollError || !users.some(u => u.id === currentUserId && u.role === 'admin')) return false;
+        const { error } = await supabase.from('worker_payments').delete().eq('id', id).is('monzo_transaction_id', null).select('id').single();
+        if (error || get().currentUserId !== currentUserId) return false;
         set(s => ({ workerPayments: s.workerPayments.filter(p => p.id !== id) }));
-        supabase.from('worker_payments').delete().eq('id', id).then(({ error }) => {
-          if (error) console.error('deleteWorkerPayment error:', error);
-        });
+        return true;
       },
 
       linkMonzoTransaction: (paymentId, monzoTransactionId) => {
@@ -588,7 +615,10 @@ export const useStore = create<Store>()(
         set(s => ({ pushPreferences: { ...s.pushPreferences, [key]: value } })),
 
       // ── UI ──────────────────────────────────────────────────────────────────
-      setCurrentPage: (page) => set({ currentPage: page, selectedId: null }),
+      setCurrentPage: (page) => set(s => ({
+        currentPage: page, selectedId: null,
+        searchQuery: page === 'timesheet' || s.currentPage === 'timesheet' ? '' : s.searchQuery,
+      })),
       setSelectedId: (id) => set({ selectedId: id }),
       setSearchQuery: (searchQuery) => set({ searchQuery }),
       setApiKey: (apiKey) => set({ apiKey }),
